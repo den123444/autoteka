@@ -8,9 +8,239 @@ let importPreviewUrl='';
 const visualFrame=byId('visual-frame');
 const visualDialog=byId('visual-dialog');
 let visualOpening=0;
-function openVisual(){
+const previewAssets=new Map();
+async function assetFiles(){
+  const allowed=/^assets\/(?:[a-z0-9_-]+\/)*[a-z0-9_.-]+\.(?:jpe?g|png|webp|gif|avif|ico|svg|css|js|woff2?)$/i;
+  const entries=[];
+  const seen=new Set();
+  for(const file of byId('assets').files){
+    const parts=file.webkitRelativePath.split('/').slice(1);
+    if(!parts.length||parts.some(part=>!part||part==='.'||part==='..'))continue;
+    const relative=parts.join('/');
+    let path='assets/'+parts.map((part,i)=>part.replace(i===parts.length-1?/[^a-z0-9_.-]/gi:/[^a-z0-9_-]/gi,'_')).join('/');
+    if(!allowed.test(path)){
+      const bytes=new Uint8Array(await file.slice(0,3).arrayBuffer());
+      if(bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)continue;
+      path+='.jpg';
+    }
+    if(!allowed.test(path))continue;
+    if(seen.has(path))throw new Error('Совпадают имена файлов: '+path);
+    seen.add(path);
+    entries.push({file,path,relative});
+  }
+  if(byId('assets').files.length&&!entries.length)throw new Error('В выбранной папке нет поддерживаемых ресурсов отчёта.');
+  return entries;
+}
+
+function importedGallery() {
+  const data = JSON.parse(document.getElementById('offline-report-data').textContent);
+  const host = document.querySelector('[class*="desktop-gallery-previews-container"]');
+  if (!host) return;
+  const photos = data.photoPaths;
+  const create = (tag, text, parent) => {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    parent.append(node);
+    return node;
+  };
+  const image = (index, parent) => {
+    const node = create('img', '', parent);
+    node.src = photos[index].src;
+    node.alt = photos[index].description || 'Фото ' + (index + 1);
+    return node;
+  };
+  const button = (text, parent, action) => {
+    const node = create('button', text, parent);
+    node.type = 'button';
+    node.onclick = action;
+    return node;
+  };
+  const gallery = create('dialog', '', document.body);
+  gallery.dataset.offlineUi = '';
+  gallery.className = 'import-gallery';
+  let active = 0;
+  let touchStart;
+  function show(index) {
+    active = (index + photos.length) % photos.length;
+    gallery.classList.add('import-photo');
+    gallery.replaceChildren();
+    const bar = create('header', '', gallery);
+    button('Все фото', bar, showGrid);
+    create('span', (active + 1) + '/' + photos.length, bar);
+    button('Закрыть', bar, () => gallery.close());
+    const stage = create('section', '', gallery);
+    stage.className = 'import-stage';
+    button('‹', stage, () => show(active - 1)).ariaLabel = 'Предыдущее фото';
+    image(active, stage);
+    button('›', stage, () => show(active + 1)).ariaLabel = 'Следующее фото';
+    if (!gallery.open) gallery.showModal();
+  }
+  function showGrid() {
+    gallery.classList.remove('import-photo');
+    gallery.replaceChildren();
+    const bar = create('header', '', gallery);
+    create('span', 'Все фото', bar);
+    button('Закрыть', bar, () => gallery.close());
+    const grid = create('section', '', gallery);
+    grid.className = 'import-grid';
+    photos.forEach((_, index) => {
+      const tile = button('', grid, () => show(index));
+      image(index, tile).loading = 'lazy';
+    });
+    if (!gallery.open) gallery.showModal();
+  }
+  gallery.addEventListener('keydown', event => {
+    if (!gallery.classList.contains('import-photo')) return;
+    if (event.key === 'ArrowLeft') show(active - 1);
+    if (event.key === 'ArrowRight') show(active + 1);
+  });
+  gallery.addEventListener('touchstart', event => {
+    const touch = event.touches[0];
+    touchStart = event.target.closest('.import-stage') && event.touches.length === 1 ? touch : null;
+  }, {passive:true});
+  gallery.addEventListener('touchend', event => {
+    if (!touchStart) return;
+    const touch = event.changedTouches[0];
+    const dx = touch.clientX - touchStart.clientX;
+    const dy = touch.clientY - touchStart.clientY;
+    touchStart = null;
+    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) show(active + (dx < 0 ? 1 : -1));
+  }, {passive:true});
+  gallery.addEventListener('touchcancel', () => { touchStart = null; });
+  const generated = create('div', '', host);
+  generated.className = 'import-gallery-cover';
+  generated.dataset.offlineUi = '';
+  if (!photos.length) {
+    create('p', 'Фотографий нет', generated);
+    return;
+  }
+  const cover = button('', generated, () => show(0));
+  image(0, cover);
+  const strip = create('div', '', generated);
+  photos.slice(1, 6).forEach((_, index) => image(index + 1, button('', strip, () => show(index + 1))));
+  button('Все фото (' + photos.length + ')', generated, showGrid);
+}
+async function convertImportedReport(doc) {
+  const host = doc.querySelector('[class*="desktop-gallery-previews-container"]');
+  const candidates = host ? [...host.querySelectorAll('img[src]')] : [];
+  candidates.sort((a,b)=>Number(b.className.includes('main-image'))-Number(a.className.includes('main-image')));
+  const photoPaths = [...new Set(candidates.map(node=>node.getAttribute('src')).filter(Boolean))]
+    .map(src=>({src,description:''}));
+  doc.documentElement.dataset.importedReport = '';
+  const json = doc.createElement('script');
+  json.id = 'offline-report-data';
+  json.type = 'application/json';
+  json.textContent = JSON.stringify({photoPaths,photoDates:[]}).replace(/</g,'\u003c');
+  doc.body.append(json);
+  const runtime = doc.createElement('script');
+  runtime.dataset.editorRuntimeVersion = '1';
+  runtime.textContent = '(' + importedGallery.toString() + ')();';
+  doc.body.append(runtime);
+  const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(runtime.textContent));
+  const style = doc.createElement('style');
+  style.textContent = `
+    .import-gallery-cover{display:grid!important;gap:8px;min-width:0;width:100%;max-width:100%}
+    [data-imported-report] [class*="desktop-gallery-previews-container"]{display:block!important}
+    [data-imported-report] [class*="desktop-gallery-previews-container"]>[class*="desktop-gallery-previews-"]{display:none!important}
+    .import-gallery-cover button,.import-grid button,.import-stage button{cursor:pointer;border:0;padding:0;background:transparent}
+    .import-gallery-cover img{display:block;width:100%;max-height:480px;object-fit:cover;border-radius:12px}
+    .import-gallery-cover>div{display:flex;gap:8px;overflow:auto}
+    .import-gallery-cover>div button{flex:0 0 78px}
+    .import-gallery-cover>div img{height:60px}
+    .import-gallery-cover>button:last-child,.import-gallery header button{padding:9px 12px;border:0;border-radius:12px;background:#eee;color:#111;cursor:pointer}
+    .import-gallery[open]{position:fixed;inset:0;margin:0;border:0;padding:0;width:100%;height:100%;height:100dvh;max-width:none;max-height:none;box-sizing:border-box}
+    .import-gallery header{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;min-height:36px;position:sticky;top:0;background:inherit;z-index:1}
+    .import-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:8px;max-width:1280px;margin:auto}
+    .import-grid button:nth-child(6n+1),.import-grid button:nth-child(6n){grid-column:span 2}
+    .import-grid img{display:block;width:100%;height:100%;aspect-ratio:1;object-fit:cover}
+    .import-grid button:nth-child(6n+1) img,.import-grid button:nth-child(6n) img{aspect-ratio:2}
+    .import-photo{background:black;color:white}
+    .import-stage{display:grid;grid-template-columns:40px minmax(0,1fr) 40px;align-items:center;height:calc(100% - 54px);touch-action:pan-y}
+    .import-stage img{display:block;width:100%;height:100%;min-height:0;object-fit:contain}
+    .import-stage button{color:white;font-size:30px}
+    @media(max-width:767px){
+      .import-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+      .import-grid button:nth-child(n){grid-column:auto}
+      .import-grid button:nth-child(3n+1){grid-column:span 2}
+      .import-grid button:nth-child(n) img{aspect-ratio:1}
+      .import-grid button:nth-child(3n+1) img{aspect-ratio:1.63}
+      .import-stage{grid-template-columns:minmax(0,1fr)}
+      .import-stage button{display:none}
+    }
+  `;
+  doc.head.append(style);
+  return btoa(String.fromCharCode(...new Uint8Array(hash)));
+}
+
+async function connectAssets(html,files,preview=false){
+  const doc=new DOMParser().parseFromString(html,'text/html');
+  const sources=new Map();
+  for(const item of files){
+    const relative=item.relative;
+    sources.set(item.path,item);
+    sources.set(item.file.webkitRelativePath,item);
+    sources.set(relative,item);
+  }
+  function find(value){
+    try{return sources.get(decodeURIComponent(value.trim().split(/[?#]/)[0]).replace(/^\.\//,''));}
+    catch{return undefined;}
+  }
+  function rewrite(value){
+    const item=find(value);
+    if(!item)return value;
+    if(!preview||!/\.(?:jpe?g|png|webp|gif|avif|ico|woff2?)$/i.test(item.path))return item.path;
+    if(!previewAssets.has(item.path))previewAssets.set(item.path,URL.createObjectURL(item.file));
+    return previewAssets.get(item.path);
+  }
+  const importedData=doc.documentElement.hasAttribute('data-imported-report') && doc.getElementById('offline-report-data');
+  if(importedData){
+    const data=JSON.parse(importedData.textContent);
+    for(const photo of data.photoPaths)photo.src=rewrite(photo.src);
+    importedData.textContent=JSON.stringify(data).replace(/</g,'\\u003c');
+  }
+  const css=text=>text.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi,(_,quote,url)=>'url("'+rewrite(url).replaceAll('"','%22')+'")');
+  for(const node of doc.querySelectorAll('[src],[poster],[srcset],[style]')){
+    for(const attr of ['src','poster']){
+      if(node.hasAttribute(attr))node.setAttribute(attr,rewrite(node.getAttribute(attr)));
+    }
+    const srcset=node.getAttribute('srcset');
+    if(srcset&&!srcset.includes('data:'))node.setAttribute('srcset',srcset.split(',').map(entry=>entry.trim().replace(/^\S+/,rewrite)).join(', '));
+    if(node.hasAttribute('style'))node.setAttribute('style',css(node.getAttribute('style')));
+  }
+  for(const style of doc.querySelectorAll('style'))style.textContent=css(style.textContent);
+  for(const link of doc.querySelectorAll('link[rel~="stylesheet"]')){
+    const item=find(link.getAttribute('href')||'');
+    if(!item?.path.endsWith('.css'))continue;
+    if(preview){
+      const style=doc.createElement('style');
+      style.dataset.importStylesheet=item.path;
+      const content=await item.file.text();
+      style.textContent=css(content.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi,(all,q,url)=>{
+        if(/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(url))return all;
+        const path=new URL(url,'https://assets.invalid/'+item.path).pathname.slice(1);
+        return 'url("'+path+'")';
+      }));
+      link.replaceWith(style);
+    }else link.setAttribute('href',item.path);
+  }
+  return '<!DOCTYPE html>\n'+doc.documentElement.outerHTML;
+}
+function restoreAssets(html){
+  const doc=new DOMParser().parseFromString(html,'text/html');
+  for(const style of doc.querySelectorAll('[data-import-stylesheet]')){
+    const link=doc.createElement('link');
+    link.rel='stylesheet';link.href=style.dataset.importStylesheet;
+    link.setAttribute('href',style.dataset.importStylesheet);
+    style.replaceWith(link);
+  }
+  let output='<!DOCTYPE html>\n'+doc.documentElement.outerHTML;
+  for(const [path,url] of previewAssets)output=output.replaceAll(url,path);
+  return output;
+}
+async function openVisual(){
   const current=selected;
   if(!draftHtml)return;
+  const preview=await connectAssets(draftHtml,await assetFiles(),true);
   const opening=++visualOpening;
   visualDialog.showModal();
   const apply=byId('visual-apply');
@@ -18,16 +248,16 @@ function openVisual(){
   visualFrame.onload=()=>{
     if(opening!==visualOpening||!visualDialog.open||selected!==current)return;
     try{
-      visualFrame.contentWindow.reportEditor.open(draftHtml,current?.url||importPreviewUrl);
+      visualFrame.contentWindow.reportEditor.open(preview,current?.url||importPreviewUrl);
       apply.disabled=false;
     }catch(error){
       visualDialog.close();
       message('Не удалось открыть редактор: '+error.message,true);
     }
   };
-  visualFrame.src='visual-editor.html?v=import1';
+  visualFrame.src='visual-editor.html?v=import3';
 }
-byId('visual-open').onclick=openVisual;
+byId('visual-open').onclick=()=>run(openVisual);
 byId('import-report').onclick=()=>byId('html').click();
 byId('html').onchange=()=>run(async()=>{
   const picker=byId('html');
@@ -41,7 +271,7 @@ byId('html').onchange=()=>run(async()=>{
   }
   const parsed=new DOMParser().parseFromString(source,'text/html');
   // Imported HTML is a document, not trusted application code.
-  for(const node of parsed.querySelectorAll('script,iframe,object,embed,base,link,meta[http-equiv],svg,form')){
+  for(const node of parsed.querySelectorAll('script,iframe,object,embed,base,meta[http-equiv],svg foreignObject,svg animate,svg animateMotion,svg animateTransform,svg set,form')){
     if(node.matches('meta[http-equiv="Content-Type" i]'))continue;
     if(node.matches('form'))node.replaceWith(...node.childNodes);
     else node.remove();
@@ -58,7 +288,9 @@ byId('html').onchange=()=>run(async()=>{
   // A policy in the imported document also applies after export.
   const policy=parsed.createElement('meta');
   policy.httpEquiv='Content-Security-Policy';
-  policy.content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; font-src https: data:; form-action 'none'; base-uri 'self';";
+  policy.content="default-src 'none'; img-src https: http: data: blob:; style-src 'unsafe-inline' 'self'; font-src 'self' https: data: blob:; form-action 'none'; base-uri 'self';";
+  const runtimeHash=await convertImportedReport(parsed);
+  policy.content += "script-src 'sha256-"+runtimeHash+"';";
   parsed.head.prepend(policy);
   if(!selected&&!slug.value){
     const vin=parsed.body.textContent.match(/\b[A-HJ-NPR-Z0-9]{17}\b/i)?.[0];
@@ -69,17 +301,19 @@ byId('html').onchange=()=>run(async()=>{
   draftHtml='<!DOCTYPE html>\n'+parsed.documentElement.outerHTML;
   byId('source-field').hidden=false;
   byId('source-field').style.display='grid';
-  openVisual();
+  await openVisual();
 });
 byId('visual-close').onclick=()=>visualDialog.close();
 visualDialog.addEventListener('close',()=>{
   visualOpening++;
   visualFrame.onload=null;
   visualFrame.src='about:blank';
+  for(const url of previewAssets.values())URL.revokeObjectURL(url);
+  previewAssets.clear();
 });
 byId('visual-apply').onclick=()=>{
   try{
-    draftHtml=visualFrame.contentWindow.reportEditor.exportHtml();
+    draftHtml=restoreAssets(visualFrame.contentWindow.reportEditor.exportHtml());
     visualDialog.close();
     message('Правки применены. Нажмите «Сохранить в GitHub».');
     byId('editor').scrollIntoView({block:'start'});
@@ -472,16 +706,13 @@ function encode(file) {
 form.onsubmit=event=>{
   event.preventDefault();
   run(async()=>{
+    if(draftHtml&&byId('assets').files.length)draftHtml=await connectAssets(draftHtml,await assetFiles());
     const edited=Boolean(draftHtml) && draftHtml!==originalHtml;
     const html=byId('html').files[0] || (edited
       ? new File([draftHtml],'index.html',{type:'text/html;charset=utf-8'})
       : null);
-    const assets=[...byId('assets').files];
+    const files=await assetFiles();
     if(!selected&&!html)throw new Error('Выберите HTML нового отчёта.');
-    const files=assets.map(file=>{
-      const parts=file.webkitRelativePath.split('/');
-      return {file,path:'assets/'+parts.slice(1).join('/')};
-    });
     if(html)files.unshift({file:html,path:'index.html'});
     if(!files.length)throw new Error('Выберите файлы для сохранения.');
     if(files.length>120||files.reduce((sum,{file})=>sum+file.size,0)>20_000_000) {

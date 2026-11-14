@@ -2,7 +2,7 @@
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Автотека — управление отчётами</title><link rel="stylesheet" href="style.css">
-<script src="config.js" defer></script><script src="app.js?v=import1" defer></script></head>
+<script src="config.js" defer></script><script src="app.js?v=import3" defer></script></head>
 <body><main>
 <header><h1>Отчёты автомобилей</h1><button id="refresh" hidden>Обновить список</button></header>
 <p id="status" role="status" aria-live="polite"></p>
@@ -34,7 +34,7 @@
 </dialog></div>
 <button id="import-report" type="button">Загрузить HTML и редактировать</button>
 <label>HTML отчёта<input id="html" type="file" accept=".html,.htm"></label>
-<label>Папка assets<input id="assets" type="file" webkitdirectory multiple></label>
+<label>Папка ресурсов отчёта (assets или *_files)<input id="assets" type="file" webkitdirectory multiple></label>
 <p class="hint">Отредактируйте отчёт в визуальном редакторе или выберите готовый HTML. Если выбран файл, будет сохранён он. Для замены фото выберите папку assets. Лимит загрузки — 20 МБ.</p>
 <button class="primary" type="submit">Сохранить в GitHub</button>
 <button type="button" id="new-report">Новый отчёт</button>
