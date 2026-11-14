@@ -4,11 +4,13 @@ const slug=byId('slug');
 let selected=null;
 let originalHtml='';
 let draftHtml='';
+let importPreviewUrl='';
 const visualFrame=byId('visual-frame');
 const visualDialog=byId('visual-dialog');
 let visualOpening=0;
 function openVisual(){
   const current=selected;
+  if(!draftHtml)return;
   const opening=++visualOpening;
   visualDialog.showModal();
   const apply=byId('visual-apply');
@@ -16,16 +18,59 @@ function openVisual(){
   visualFrame.onload=()=>{
     if(opening!==visualOpening||!visualDialog.open||selected!==current)return;
     try{
-      visualFrame.contentWindow.reportEditor.open(draftHtml,current.url);
+      visualFrame.contentWindow.reportEditor.open(draftHtml,current?.url||importPreviewUrl);
       apply.disabled=false;
     }catch(error){
       visualDialog.close();
       message('Не удалось открыть редактор: '+error.message,true);
     }
   };
-  visualFrame.src='visual-editor.html?v=photos6';
+  visualFrame.src='visual-editor.html?v=import1';
 }
 byId('visual-open').onclick=openVisual;
+byId('import-report').onclick=()=>byId('html').click();
+byId('html').onchange=()=>run(async()=>{
+  const picker=byId('html');
+  const file=picker.files[0];
+  if(!file)return;
+  picker.value='';
+  if(file.size>20_000_000)throw new Error('HTML превышает 20 МБ.');
+  const source=await file.text();
+  if(!/<(?:!doctype\s+html|html)(?:\s|>)/i.test(source)){
+    throw new Error('Выберите веб-страницу отчёта, сохранённую как HTML.');
+  }
+  const parsed=new DOMParser().parseFromString(source,'text/html');
+  // Imported HTML is a document, not trusted application code.
+  for(const node of parsed.querySelectorAll('script,iframe,object,embed,base,link,meta[http-equiv],svg,form')){
+    if(node.matches('meta[http-equiv="Content-Type" i]'))continue;
+    if(node.matches('form'))node.replaceWith(...node.childNodes);
+    else node.remove();
+  }
+  for(const node of parsed.querySelectorAll('*')){
+    for(const {name,value} of [...node.attributes]){
+      if(/^on/i.test(name)||/^(?:srcdoc|ping)$/i.test(name)||
+        (/^(?:href|src|action|formaction|xlink:href)$/i.test(name)&&
+          !/^(?:https?:|data:image\/(?:jpeg|png|gif|webp|avif);base64,|[^:\s]*(?:$|[/?#]))/i.test(value.trim()))){
+        node.removeAttribute(name);
+      }
+    }
+  }
+  // A policy in the imported document also applies after export.
+  const policy=parsed.createElement('meta');
+  policy.httpEquiv='Content-Security-Policy';
+  policy.content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; font-src https: data:; form-action 'none'; base-uri 'self';";
+  parsed.head.prepend(policy);
+  if(!selected&&!slug.value){
+    const vin=parsed.body.textContent.match(/\b[A-HJ-NPR-Z0-9]{17}\b/i)?.[0];
+    const id=(vin||file.name.replace(/\.html?$/i,'')).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+    slug.value=id ? 'report-'+id.slice(0,90) : '';
+  }
+  importPreviewUrl=new URL('../'+(slug.value||'report')+'/',location.href).href;
+  draftHtml='<!DOCTYPE html>\n'+parsed.documentElement.outerHTML;
+  byId('source-field').hidden=false;
+  byId('source-field').style.display='grid';
+  openVisual();
+});
 byId('visual-close').onclick=()=>visualDialog.close();
 visualDialog.addEventListener('close',()=>{
   visualOpening++;
@@ -427,7 +472,7 @@ function encode(file) {
 form.onsubmit=event=>{
   event.preventDefault();
   run(async()=>{
-    const edited=selected && draftHtml!==originalHtml;
+    const edited=Boolean(draftHtml) && draftHtml!==originalHtml;
     const html=byId('html').files[0] || (edited
       ? new File([draftHtml],'index.html',{type:'text/html;charset=utf-8'})
       : null);
