@@ -34,6 +34,118 @@ async function assetFiles(){
 
 function importedGallery() {
   const data = JSON.parse(document.getElementById('offline-report-data').textContent);
+  const colors = {ok:'#00a85a', warning:'#f79900', serious:'#ff4053', unknown:'#858585'};
+  const cardTitle = document.querySelector('[data-marker="recommendation-card(title)"]');
+  const recommendation = data.recommendation;
+  if (cardTitle && recommendation) {
+    const description = document.querySelector('[data-marker="recommendation-card(description)"] p');
+    const reasons = [...document.querySelectorAll('[data-marker="recommendation-card(card-conclusion-reason-text-marker)"]')];
+    const badge = cardTitle.nextElementSibling;
+    if (data.editorSections?.recommendation) {
+      cardTitle.textContent = recommendation.title;
+      if (description) description.textContent = recommendation.description;
+      if (badge) {
+        badge.textContent = recommendation.conclusion.text;
+        badge.style.backgroundColor = colors[recommendation.conclusion.status];
+      }
+      reasons.forEach((node, index) => {
+        const item = recommendation.conclusionReasons[index];
+        const row = node.closest('li') || node;
+        if (!item) row.hidden = true;
+        else {
+          node.textContent = item.text;
+          row.style.setProperty('--import-reason-color', colors[item.status] || '#858585');
+          row.dataset.importRecommendationReason = '';
+        }
+      });
+    }
+    const trigger = document.querySelector('[data-marker="recommendation-card(details-popup-open-btn-marker)"]');
+    trigger?.addEventListener('click', () => {
+      const dialog = document.createElement('dialog');
+      dialog.dataset.offlineUi = '';
+      dialog.className = 'import-recommendation';
+      const title = document.createElement('h2');
+      title.textContent = recommendation.title;
+      const close = document.createElement('button');
+      close.textContent = 'Закрыть';
+      close.onclick = () => dialog.close();
+      const status = document.createElement('strong');
+      status.textContent = recommendation.conclusion.text;
+      status.style.color = colors[recommendation.conclusion.status];
+      const body = document.createElement('p');
+      body.textContent = recommendation.description;
+      const list = document.createElement('ul');
+      for (const reason of recommendation.conclusionReasons) {
+        const item = document.createElement('li');
+        item.textContent = reason.text;
+        list.append(item);
+      }
+      dialog.append(close, title, status, body, list);
+      document.body.append(dialog);
+      dialog.addEventListener('close', () => dialog.remove(), {once:true});
+      dialog.showModal();
+    });
+  }
+  const search = document.querySelector('[data-marker="search-form"]');
+  if (search) {
+    search.addEventListener('submit', event => {
+      event.preventDefault();
+      const identifier = new FormData(search).get('identifier')?.trim();
+      if (!identifier) return;
+      const target = new URL('../', location.href === 'about:srcdoc' ? document.baseURI : location.href);
+      target.searchParams.set('q', identifier);
+      location.assign(target);
+    });
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.textContent = 'Поиск';
+    toggle.className = 'import-search-toggle';
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.dataset.offlineUi = '';
+    const header = search.closest('header') || search.parentElement;
+    header.prepend(toggle);
+    toggle.onclick = () => {
+      const open = header.toggleAttribute('data-import-search-open');
+      toggle.setAttribute('aria-expanded', String(open));
+      if (open) search.querySelector('input')?.focus();
+    };
+  }
+  const chart = document.querySelector('[data-marker="report/block-mileageChart"] svg.recharts-surface');
+  if (chart) {
+    const dots = [...chart.querySelectorAll('.recharts-line-dots > [tabindex]')];
+    const ownerCards = [...document.querySelectorAll('#ownersHistory [data-marker="report/ownersHistory-card"]')];
+    for (const dot of dots) {
+      const showPoint = () => {
+        if (document.body.dataset.editorMode === 'edit') return;
+        const label = dot.matches('g') ? dot.querySelector('text')?.textContent.trim() : '';
+        const card = ownerCards[Number(label) - 1];
+        const dialog = document.createElement('dialog');
+        dialog.className = 'import-recommendation import-point';
+        dialog.dataset.offlineUi = '';
+        const close = document.createElement('button');
+        close.textContent = 'Закрыть';
+        close.onclick = () => dialog.close();
+        const title = document.createElement('h2');
+        title.textContent = label === 'Нет' ? 'Нет данных о владельце' : label ? label + '-й владелец' : 'Запись пробега';
+        dialog.append(close, title);
+        if (card) {
+          const details = document.createElement('p');
+          details.textContent = card.innerText;
+          dialog.append(details);
+        }
+        document.body.append(dialog);
+        dialog.addEventListener('close', () => dialog.remove(), {once:true});
+        dialog.showModal();
+      };
+      dot.addEventListener('click', showPoint);
+      dot.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          showPoint();
+        }
+      });
+    }
+  }
   const host = document.querySelector('[class*="desktop-gallery-previews-container"]');
   if (!host) return;
   const photos = data.photoPaths;
@@ -130,7 +242,25 @@ async function convertImportedReport(doc) {
   const json = doc.createElement('script');
   json.id = 'offline-report-data';
   json.type = 'application/json';
-  json.textContent = JSON.stringify({photoPaths,photoDates:[]}).replace(/</g,'\u003c');
+  const title = doc.querySelector('[data-marker="recommendation-card(title)"]');
+  const readStatus = node => {
+    const sample = [node, ...node?.querySelectorAll('[class*="status-"],[style*="background"]') || []]
+      .map(item => (item?.className || '') + ' ' + (item?.getAttribute('style') || '')).join(' ');
+    if (/serious|255,\s*(?:63|64)/i.test(sample)) return 'serious';
+    if (/warning|247,\s*153|255,\s*(?:153|160)/i.test(sample)) return 'warning';
+    if (/status-ok|0,\s*(?:168|192|204|205)/i.test(sample)) return 'ok';
+    return 'unknown';
+  };
+  const badge = title?.nextElementSibling;
+  const recommendation = title ? {
+    title:title.textContent.trim(),
+    description:doc.querySelector('[data-marker="recommendation-card(description)"]')?.textContent.trim() || '',
+    conclusion:{text:badge?.textContent.trim() || '',status:readStatus(badge)},
+    conclusionReasons:[...doc.querySelectorAll('[data-marker="recommendation-card(card-conclusion-reason-text-marker)"]')].map(node=>({
+      text:node.textContent.trim(),status:readStatus(node.closest('li') || node)
+    }))
+  } : null;
+  json.textContent = JSON.stringify({photoPaths,photoDates:[],recommendation}).replace(/</g,'\u003c');
   doc.body.append(json);
   const runtime = doc.createElement('script');
   runtime.dataset.editorRuntimeVersion = '1';
@@ -139,6 +269,29 @@ async function convertImportedReport(doc) {
   const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(runtime.textContent));
   const style = doc.createElement('style');
   style.textContent = `
+    .import-search-toggle{display:none}
+    .import-recommendation{border:0;border-radius:20px;padding:24px;max-width:min(740px,calc(100% - 24px));box-sizing:border-box}
+    .import-recommendation::backdrop{background:#0006}
+    .import-recommendation>button{float:right}
+    [data-import-recommendation-reason] [class*="status-"]{background:var(--import-reason-color)}
+    [data-imported-report] svg.recharts-surface{max-width:100%;height:auto!important}
+    .import-point p{white-space:pre-line}
+    @media(max-width:767px){
+      .import-point{inset:auto 0 0;margin:0;width:100%;max-width:none;border-radius:20px 20px 0 0}
+      .import-search-toggle{display:block;margin:8px 12px 8px auto;border:0;background:#eee;border-radius:8px;padding:8px 12px}
+      [data-marker="search-form"]{display:none!important}
+      [data-import-search-open] [data-marker="search-form"]{display:flex!important;max-width:100%}
+      [data-import-search-open] :has(> [data-marker="search-form"]){display:block!important;max-width:100%}
+      [data-import-search-open] [data-marker="search-form"] input{min-width:0;width:100%}
+    }
+    @media(min-width:768px){
+      .import-gallery-cover{grid-template-columns:minmax(70px,16%) minmax(0,1fr);position:relative}
+      .import-gallery-cover>button:first-child{grid-column:2;grid-row:1}
+      .import-gallery-cover>div{grid-column:1;grid-row:1;flex-direction:column}
+      .import-gallery-cover>div img{height:88px}
+      .import-gallery-cover>button:last-child{position:absolute;right:12px;bottom:12px}
+      .import-gallery-cover>button:first-child img{height:480px}
+    }
     .import-gallery-cover{display:grid!important;gap:8px;min-width:0;width:100%;max-width:100%}
     [data-imported-report] [class*="desktop-gallery-previews-container"]{display:block!important}
     [data-imported-report] [class*="desktop-gallery-previews-container"]>[class*="desktop-gallery-previews-"]{display:none!important}
@@ -255,7 +408,7 @@ async function openVisual(){
       message('Не удалось открыть редактор: '+error.message,true);
     }
   };
-  visualFrame.src='visual-editor.html?v=import3';
+  visualFrame.src='visual-editor.html?v=import4';
 }
 byId('visual-open').onclick=()=>run(openVisual);
 byId('import-report').onclick=()=>byId('html').click();
@@ -271,10 +424,9 @@ byId('html').onchange=()=>run(async()=>{
   }
   const parsed=new DOMParser().parseFromString(source,'text/html');
   // Imported HTML is a document, not trusted application code.
-  for(const node of parsed.querySelectorAll('script,iframe,object,embed,base,meta[http-equiv],svg foreignObject,svg animate,svg animateMotion,svg animateTransform,svg set,form')){
+  for(const node of parsed.querySelectorAll('script,iframe,object,embed,base,meta[http-equiv],svg foreignObject,svg animate,svg animateMotion,svg animateTransform,svg set')){
     if(node.matches('meta[http-equiv="Content-Type" i]'))continue;
-    if(node.matches('form'))node.replaceWith(...node.childNodes);
-    else node.remove();
+    node.remove();
   }
   for(const node of parsed.querySelectorAll('*')){
     for(const {name,value} of [...node.attributes]){
