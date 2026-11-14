@@ -173,7 +173,7 @@ $('previewDialog').addEventListener('close',()=>{$('previewFrame').srcdoc=''});
 let sectionDraft, sectionOriginal, sectionKind;
 const sectionNames = {photos:'Фотографии', events:'История эксплуатации', sales:'История продаж', price:'Оценка стоимости', recommendation:'Рекомендации'};
 const isImportedReport = () => doc()?.documentElement.hasAttribute('data-imported-report');
-const labels = {title:'Заголовок', text:'Текст', description:'Описание', label:'Событие', createdAt:'Дата', date:'Дата', mileage:'Пробег, км', price:'Цена, ₽', value:'Значение', diff:'Изменение', eventProducer:'Источник', location:'Место', region:'Регион', status:'Цвет', additional:'Подробные рекомендации', conclusion:'Итог', conclusionReasons:'Причины', factors:'На что обратить внимание', ratingDetails:'Что повлияло на рекомендацию', notice:'Примечание', changes:'История изменений', photos:'Фотографии объявления', added:'Добавленные фотографии', removed:'Удалённые фотографии', src:'Фотография', low:'Нижняя граница, ₽', high:'Верхняя граница, ₽'};
+const labels = {title:'Заголовок', text:'Текст', description:'Описание', label:'Событие', createdAt:'Дата', date:'Дата', mileage:'Пробег, км', price:'Цена, ₽', value:'Значение', diff:'Изменение', eventProducer:'Источник', location:'Место', region:'Регион', status:'Цвет', detailText:'Текст рекомендации в окне «Подробнее»', additional:'Подробные рекомендации', conclusion:'Итог', conclusionReasons:'Причины', factors:'На что обратить внимание', ratingDetails:'Что повлияло на рекомендацию', notice:'Примечание', changes:'История изменений', photos:'Фотографии объявления', added:'Добавленные фотографии', removed:'Удалённые фотографии', src:'Фотография', low:'Нижняя граница, ₽', high:'Верхняя граница, ₽'};
 function openSection(kind) {
   sectionKind = kind; $('sectionError').textContent='';
   sectionOriginal = JSON.parse(doc().getElementById('offline-report-data').textContent);
@@ -342,7 +342,6 @@ install=function(){
   installBeforeSections();
   const targets={photos:'[class*="desktop-gallery-previews-container"]',events:'[data-marker="report/block-exploitationHistory"]',sales:'[data-marker="report/block-placementHistory"]',price:'.desktop-view-imv-imv-item-woSJf',recommendation:'[data-marker="recommendation-card(title)"]'};
   for(const [kind,selector] of Object.entries(targets)){
-    if(isImportedReport()&&!['photos','recommendation','mileage'].includes(kind))continue;
     const target=doc().querySelector(selector); if(!target)continue;
     const button=doc().createElement('button');button.textContent='✎ '+sectionNames[kind];button.dataset.editorSection=kind;button.type='button';
     button.style.cssText='display:block;margin:10px 0;padding:9px 14px;border:1px solid #2563eb;border-radius:8px;background:#eff6ff;color:#1852ac;font:14px Arial;cursor:pointer';
@@ -481,7 +480,42 @@ openSection = function(kind) {
     $('sectionDialog').showModal();
     return;
   }
-  if (isImportedReport() && !['photos','recommendation','mileage'].includes(kind)) { say('Для этого раздела импортированного отчёта доступно редактирование элементов на странице.'); return; }
+  if (isImportedReport() && !['photos','recommendation','mileage'].includes(kind)) {
+    const markers={legal:'legalPurity',commercial:'commercialUse',damage:'incidentEventsGroups',compare:'carCompare',events:'exploitationHistory',sales:'placementHistory',price:'imv'};
+    const target=kind==='summary' ? doc().querySelector('.summary-list-euio2,[data-marker^="summary-"]')?.closest('ul') : doc().querySelector('[data-name="'+markers[kind]+'"]');
+    if(!target){say('Раздел отсутствует в сохранённом отчёте.');return;}
+    const body=$('sectionFields');
+    body.replaceChildren();
+    const walker=doc().createTreeWalker(target,NodeFilter.SHOW_TEXT,{
+      acceptNode(node){
+        return node.textContent.trim() && !node.parentElement.closest('script,style,svg,button,[data-offline-ui]') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
+    });
+    const fields=[];
+    while(walker.nextNode()){
+      const node=walker.currentNode;
+      const row=document.createElement('label');
+      row.textContent=node.textContent.trim().slice(0,80);
+      const input=document.createElement('textarea');
+      input.rows=2;
+      input.value=node.textContent;
+      row.append(input);
+      body.append(row);
+      fields.push({node,input});
+    }
+    const save=$('sectionSave');
+    const originalSave=save.onclick;
+    save.onclick=()=>{
+      for(const {node,input} of fields) if(node.textContent!==input.value) node.textContent=input.value;
+      $('sectionDialog').close();
+      load(serialize());
+    };
+    $('sectionDialog').addEventListener('close',()=>{save.onclick=originalSave;},{once:true});
+    $('sectionError').textContent='';
+    $('sectionTitle').textContent=sectionNames[kind];
+    $('sectionDialog').showModal();
+    return;
+  }
   if (!advancedKinds.has(kind)) return baseOpenSection(kind);
   sectionKind = kind; $('sectionError').textContent = '';
   sectionOriginal = JSON.parse(doc().getElementById('offline-report-data').textContent);
