@@ -1,0 +1,7 @@
+(function (a) {
+
+    var offerId = (window.BCDATA && window.BCDATA.offerId) || 0;
+
+    (new Image()).src = 'https://eventtrace.ru/retag?offerId=' + offerId;
+
+  })(window.document);

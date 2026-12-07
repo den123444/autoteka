@@ -1,0 +1,7 @@
+(function (d) {
+    var scr = d.createElement('script');
+    scr.async = 1;
+    scr.src = 'https://eventtrace.ru/js/integration.js?r=' + Math.random();
+    var x = document.getElementsByTagName("script")[0];
+    x.parentNode.insertBefore(scr, x);
+})(document);

